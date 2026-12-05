@@ -9,6 +9,10 @@ Purpose:
 How to run:
 - ./venv/bin/python scripts/fetch_tickets.py
 - ./venv/bin/python scripts/fetch_tickets.py --days 31
+
+Azure DevOps PAT:
+- Read from the macOS Keychain (generic password, service "azdo-pat").
+- The ADO_PAT environment variable, if set, overrides the Keychain (for automation/CI).
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ import argparse
 import base64
 import json
 import os
+import subprocess
 from datetime import datetime, timedelta
 
 import requests
@@ -30,8 +35,29 @@ CACHE_FILE = os.path.join(CACHE_DIR, "work_items_cache.json")
 
 ADO_ORG = os.getenv("ADO_ORG")
 ADO_PROJECT = os.getenv("ADO_PROJECT")
-ADO_PAT = os.getenv("ADO_PAT")
 SN_INSTANCE = os.getenv("SN_INSTANCE")
+
+KEYCHAIN_SERVICE = "azdo-pat"
+
+
+def get_ado_pat() -> str | None:
+    """Return the ADO PAT: ADO_PAT env var if set, otherwise the macOS Keychain."""
+    env_pat = os.getenv("ADO_PAT")
+    if env_pat:
+        return env_pat
+    try:
+        result = subprocess.run(
+            ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
 
 
 def save_to_cache(data: list[dict]) -> None:
@@ -58,12 +84,19 @@ def fetch_azure_devops(
     all_project_items: bool = False,
 ) -> list[dict]:
     """Fetch Azure DevOps work items changed within an optional date window."""
-    if not all([ADO_ORG, ADO_PROJECT, ADO_PAT]):
-        print("[!] Skipping Azure DevOps: missing ADO_ORG/ADO_PROJECT/ADO_PAT in .env")
+    if not all([ADO_ORG, ADO_PROJECT]):
+        print("[!] Skipping Azure DevOps: missing ADO_ORG/ADO_PROJECT in .env")
+        return []
+    ado_pat = get_ado_pat()
+    if not ado_pat:
+        print(
+            f"[!] Skipping Azure DevOps: no PAT found in Keychain service '{KEYCHAIN_SERVICE}' "
+            "and ADO_PAT is not set"
+        )
         return []
 
     print("[+] Fetching Azure DevOps work items...")
-    auth_header = base64.b64encode(f":{ADO_PAT}".encode("utf-8")).decode("utf-8")
+    auth_header = base64.b64encode(f":{ado_pat}".encode("utf-8")).decode("utf-8")
     headers = {"Authorization": f"Basic {auth_header}", "Content-Type": "application/json"}
 
     wiql_url = f"https://dev.azure.com/{ADO_ORG}/{ADO_PROJECT}/_apis/wit/wiql?api-version=7.1"
