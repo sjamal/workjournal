@@ -64,6 +64,7 @@ def main() -> int:
         _run([py, "scripts/import_email_analytics_reports.py"])
         _run([py, "scripts/merge_servicenow_exports.py", "--month", args.month])
         _run([py, "scripts/fetch_tickets.py", "--month", args.month])
+        _run([py, "scripts/fetch_ado_comments.py", "--month", args.month])
         _run([py, "scripts/summarize_transcripts.py"])
 
         if args.summarize_screenshots:

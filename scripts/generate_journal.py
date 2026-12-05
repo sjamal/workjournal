@@ -44,6 +44,8 @@ def _section_for_row(row: dict[str, str]) -> str:
     ref = str(row.get("ref", "")).strip()
     if kind == "ticket":
         return "Ticket Summary"
+    if kind == "ado-comment":
+        return "AzDO Comments"
     if kind == "meeting":
         return "Meeting Minutes"
     if kind == "email-analytics":
@@ -75,7 +77,8 @@ def generate_markup(days: int = 31, month: str | None = None) -> str:
         url = str(row.get("url", "")).strip()
         if url:
             ref = f"[{ref}]({url})"
-        summary = _escape_markup_cell(row.get("summary", ""))
+        # Escaped once, in _append_multiline_bullet.
+        summary = str(row.get("summary", "")).replace("\r\n", "\n").replace("\r", "\n").strip("\n")
         attachment = str(row.get("attachment", "")).strip()
         if attachment:
             summary = f"!{attachment}! {summary}".strip()
@@ -93,7 +96,7 @@ def generate_markup(days: int = 31, month: str | None = None) -> str:
             markup.append(f"### {section}")
 
         kind = str(row.get("kind", "")).strip()
-        if kind == "ticket":
+        if kind in {"ticket", "ado-comment"}:
             _append_multiline_bullet(markup, summary, f"{ref}: ")
         elif kind in {"screenshot", "note"}:
             _append_multiline_bullet(markup, summary, f"{ref}: ")

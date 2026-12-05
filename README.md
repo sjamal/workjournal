@@ -5,6 +5,7 @@ A local, multi-input work-journal compiler for combining:
 - BBEdit day notes
 - screenshot evidence from local downloads
 - ticket snapshots (ADO + ServiceNow)
+- your Azure DevOps work-item comments for the month
 - Outlook mailbox metadata cache
 - meeting transcript summaries
 - daily report summaries imported from sibling `email-analytics`
@@ -16,7 +17,7 @@ Outputs are generated in `compilation/` for Confluence-ready use.
 For monthly journal assembly, use these priorities:
 
 1. `import_email_analytics_reports.py` for email narrative context.
-2. `fetch_tickets.py` for ADO and ServiceNow ticket context.
+2. `fetch_tickets.py` for ADO and ServiceNow ticket context, and `fetch_ado_comments.py` for your AzDO work-item comments.
 3. `summarize_transcripts.py` for meeting summaries.
 4. `summarize_screenshots.py` for optional screenshot AI enrichment.
 5. `fetch_emails.py` only when you explicitly want direct Outlook inbox scraping.
@@ -28,7 +29,7 @@ Important:
 
 ## Privacy Model
 
-- Keep all secrets in local `.env` only.
+- Keep secrets out of the repo. The Azure DevOps PAT lives in the macOS Keychain (see below); other secrets stay in local `.env` only.
 - Keep generated artifacts and caches local (`cache/`, `compilation/`).
 - Do not commit raw incident exports, transcript text, or screenshots.
 
@@ -50,6 +51,25 @@ pip install -U pip requests python-dotenv
 cp .env.example .env
 ```
 
+### Azure DevOps PAT (macOS Keychain)
+
+`fetch_tickets.py` and `fetch_ado_comments.py` read the ADO personal access token from the macOS Keychain, not from `.env`.
+Store it once (the `-w` with no value prompts for the token, so it stays out of shell history):
+
+```bash
+security add-generic-password -a "$USER" -s azdo-pat -U -w
+```
+
+Check it is there without printing it:
+
+```bash
+security find-generic-password -s azdo-pat >/dev/null && echo "azdo-pat found"
+```
+
+For automation (CI, scheduled jobs, non-macOS hosts), set the `ADO_PAT` environment variable from your secret store;
+when set, it overrides the Keychain. Don't put `ADO_PAT` in `.env`: `.env` is loaded into the environment, so a
+value there would override the Keychain.
+
 ## Core Workflow
 
 Run this sequence after generating daily outputs in sibling `email-analytics`.
@@ -63,6 +83,7 @@ For exact monthly boundaries, prefer `--month YYYY-MM`.
 
 ./venv/bin/python scripts/import_email_analytics_reports.py
 ./venv/bin/python scripts/fetch_tickets.py --month 2026-07
+./venv/bin/python scripts/fetch_ado_comments.py --month 2026-07
 ./venv/bin/python scripts/summarize_transcripts.py
 
 # Optional: AI summary for screenshots (local Ollama vision)
@@ -88,6 +109,22 @@ ServiceNow is read from local JSON exports, not the API.
 
 The orchestrator runs steps 1 and 3 automatically.
 
+### Azure DevOps Comments
+
+`fetch_ado_comments.py --month YYYY-MM` turns the comments you wrote on AzDO work items into journal entries.
+It is read-only (a WIQL query, a work-item batch read and comment GETs) and uses the Keychain PAT above.
+
+- Finds work items you changed since the month began (`EVER [System.ChangedBy] = @me`), then keeps only
+  comments you wrote within the month, in Eastern time. Each entry is filed on the day the comment was posted.
+- Entry title: the comment's leading bold text, in house style a bold dated first line such as
+  `**Patch window: done, 2026-12-05**`. Any text after the bold run on that line starts the body.
+  Comments without a leading bold line (quick replies) use their first line as the title.
+- Writes `cache/ado_comments_cache.json`. The dashboard and Markdown export show the entries under
+  **AzDO Comments**, as `[AB#id](link): **title**` followed by the comment body.
+- HTML comments are flattened to text; table rows become `a | b | c` lines.
+
+The orchestrator runs it after `fetch_tickets.py`.
+
 ## Primary Outputs
 
 - `compilation/work_journal_dashboard.html` (interactive dashboard)
@@ -97,6 +134,7 @@ The orchestrator runs steps 1 and 3 automatically.
 - `cache/meeting_summaries_cache.json`
 - `cache/screenshot_summaries_cache.json` (optional)
 - `cache/work_items_cache.json`
+- `cache/ado_comments_cache.json`
 
 ## Input Expectations
 
@@ -109,7 +147,7 @@ The orchestrator runs steps 1 and 3 automatically.
 
 ## Dashboard Behavior
 
-- Top of each day: ticket summary.
+- Top of each day: ticket summary, then your AzDO comments.
 - Main day body: chronological note and screenshot lines (timestamp-first format).
 - Bottom of day: meeting minutes and email-analytics daily summary blocks.
 - `Generate Confluence Markup File` downloads a markup `.txt` file from the browser.

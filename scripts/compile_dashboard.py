@@ -3,8 +3,8 @@
 """Build an interactive monthly dashboard and Confluence table markup.
 
 Purpose:
-- Consolidate local notes, screenshots, ticket cache, meeting summaries, and
-  imported email-analytics daily summaries into a single day-by-day dashboard.
+- Consolidate local notes, screenshots, ticket cache, your AzDO work-item comments,
+  meeting summaries, and imported email-analytics daily summaries into a single day-by-day dashboard.
 - Let you review timeline rows visually and generate a downloadable Confluence
   wiki-table text file from the same rows.
 
@@ -359,6 +359,7 @@ def build_timeline(days: int, month: str | None = None):
     os.makedirs(assets_dir, exist_ok=True)
 
     tickets = load_cache_file("work_items_cache.json")
+    ado_comments = load_cache_file("ado_comments_cache.json")
     meetings = load_cache_file("meeting_summaries_cache.json")
     emails = load_cache_file("emails_cache.json")
     email_analytics_daily = load_cache_file("email_analytics_daily_cache.json")
@@ -382,6 +383,7 @@ def build_timeline(days: int, month: str | None = None):
         timeline[day_str] = {
             "screenshots": [],
             "tickets": [],
+            "ado_comments": [],
             "emails": [],
             "note_logs": [],
             "note_blob": "",
@@ -408,6 +410,11 @@ def build_timeline(days: int, month: str | None = None):
         if clean_date in timeline:
             timeline[clean_date]["tickets"].append(t)
 
+    for c in sorted(ado_comments, key=lambda x: str(x.get("created", ""))):
+        c_date = _normalize_date(c.get("date", ""))
+        if c_date in timeline:
+            timeline[c_date]["ado_comments"].append(c)
+
     for e in emails:
         e_date = _normalize_date(e.get("date", ""))
         if e_date in timeline:
@@ -429,6 +436,15 @@ def build_timeline(days: int, month: str | None = None):
     return timeline
 
 
+def _ado_comment_summary(comment: dict) -> str:
+    """Entry text for one AzDO comment: bold title line, then the comment body."""
+    title = str(comment.get("title", "")).strip()
+    body = _normalize_multiline(str(comment.get("body", "")))
+    if not title:
+        return body
+    return f"**{title}**\n{body}".strip() if body else f"**{title}**"
+
+
 def build_confluence_rows(timeline: dict[str, dict]) -> list[dict[str, str]]:
     """Create unified rows used by both dashboard export and text file export."""
     rows: list[dict[str, str]] = []
@@ -444,6 +460,11 @@ def build_confluence_rows(timeline: dict[str, dict]) -> list[dict[str, str]]:
             summary = str(t.get("title", "")).strip()
             if summary:
                 rows.append({"date": day, "ref": ref, "summary": summary, "attachment": "", "url": str(t.get("url", "")).strip(), "kind": "ticket"})
+
+        for c in day_data.get("ado_comments", []):
+            summary = _ado_comment_summary(c)
+            if summary:
+                rows.append({"date": day, "ref": f"AB#{c.get('work_item_id', '')}", "summary": summary, "attachment": "", "url": str(c.get("url", "")).strip(), "kind": "ado-comment"})
 
         for ev in events:
             time_prefix = f"{ev.get('time', '')}: " if ev.get("time") else ""
@@ -534,6 +555,7 @@ def generate_dashboard(days: int = 31, output_file: str = OUTPUT_DASHBOARD, mont
         if (
             not events
             and not day_data["tickets"]
+            and not day_data["ado_comments"]
             and not day_data["meetings"]
             and not day_data["email_analytics"]
             and not day_data["emails"]
@@ -561,6 +583,27 @@ def generate_dashboard(days: int = 31, output_file: str = OUTPUT_DASHBOARD, mont
                     (
                         "<div class='journal-row' data-kind='ticket' data-date='"
                         f"{_escape_attr(day)}' data-ref='{_escape_attr(ref)}' data-url='{_escape_attr(ref_url)}' data-attachment=''><input type='hidden' class='journal-desc' value='{_escape_attr(desc)}'></div>"
+                    ),
+                )
+                total_rows += 1
+
+        if day_data["ado_comments"]:
+            _line(html, "<div class='section-title'>AzDO Comments</div>")
+            for c in day_data["ado_comments"]:
+                ref = f"AB#{c.get('work_item_id', '')}"
+                ref_url = str(c.get("url", "")).strip()
+                ref_markup = f"<a href='{escape(ref_url, quote=True)}' target='_blank' rel='noreferrer'>{escape(ref)}</a>" if ref_url else escape(ref)
+                item_title = str(c.get("work_item_title", "")).strip()
+                item_markup = f" <span class='subtle'>{escape(item_title)}</span>" if item_title else ""
+                _line(html, f"<div class='activity-line'><span class='ticket-badge'>{ref_markup}</span> <strong>{escape(str(c.get('title', '')))}</strong>{item_markup}</div>")
+                body = str(c.get("body", "")).strip()
+                if body:
+                    _line(html, f"<pre>{escape(body)}</pre>")
+                _line(
+                    html,
+                    (
+                        "<div class='journal-row' data-kind='ado-comment' data-date='"
+                        f"{_escape_attr(day)}' data-ref='{_escape_attr(ref)}' data-url='{_escape_attr(ref_url)}' data-attachment=''><input type='hidden' class='journal-desc' value='{_escape_attr(_ado_comment_summary(c))}'></div>"
                     ),
                 )
                 total_rows += 1
@@ -668,6 +711,7 @@ def generate_dashboard(days: int = 31, output_file: str = OUTPUT_DASHBOARD, mont
     _line(html, "  let currentSection = '';")
     _line(html, "  const sectionForKind = (kind, ref) => {")
     _line(html, "    if (kind === 'ticket') return 'Ticket Summary';")
+    _line(html, "    if (kind === 'ado-comment') return 'AzDO Comments';")
     _line(html, "    if (kind === 'meeting') return 'Meeting Minutes';")
     _line(html, "    if (kind === 'email-analytics') return 'Daily Email Summary';")
     _line(html, "    if (kind === 'daily-notes') return 'Daily Notes';")
@@ -689,7 +733,7 @@ def generate_dashboard(days: int = 31, output_file: str = OUTPUT_DASHBOARD, mont
     _line(html, "    const section = sectionForKind(k, r);")
     _line(html, "    if (section !== currentSection) { currentSection = section; lines.push('### ' + section); }")
     _line(html, "    let added = false;")
-    _line(html, "    if (k === 'ticket') { added = _appendMultilineBullet(lines, s, refCell + ': '); }")
+    _line(html, "    if (k === 'ticket' || k === 'ado-comment') { added = _appendMultilineBullet(lines, s, refCell + ': '); }")
     _line(html, "    else if (k === 'screenshot' || k === 'note') { added = _appendMultilineBullet(lines, s, _escapeMd(r || 'Activity') + ': '); }")
     _line(html, "    else if (k === 'meeting' || k === 'email-analytics' || k === 'daily-notes') { added = _appendMultilineBullet(lines, s, ''); }")
     _line(html, "    else { added = _appendMultilineBullet(lines, s, ''); }")
